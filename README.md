@@ -7,12 +7,22 @@ An MCP server that searches the web and fetches pages as Markdown. No browser, n
 
 ### Native (no Docker)
 
-From a checkout of this repo on Linux:
+From a checkout of this repo.
+
+Linux:
 
 ```sh
 ./scripts/install.sh   # uv, deno and apt packages
-./scripts/setup.sh     # SearXNG, challenge binary, pi mcp add, smoke test
+./scripts/setup.sh     # SearXNG, challenge binary, claude/pi mcp add, smoke test
 ```
+
+macOS (needs Xcode Command Line Tools and Homebrew or uv):
+
+```sh
+./scripts/install-macos.sh   # uv, pinned deno, then setup.sh
+```
+
+`setup.sh` options: `--force` (rebuild challenge binary), `--no-mcp`, `--no-smoke-test`. SearXNG goes to `~/.local/share/sharp-search/searxng`.
 
 ### Docker
 

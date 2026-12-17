@@ -5,6 +5,7 @@ import io
 import json
 import resource
 import socket
+import sys
 import threading
 import time
 import unittest
@@ -186,7 +187,8 @@ class Challenge(unittest.TestCase):
                        "const kept = []; for (;;) kept.push(new Uint8Array(5e7).fill(1))"]:
             with self.subTest(script):
                 self.assertFalse(self.run_scripts(f"<script>{script}</script>"))
-        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, fetch.CHALLENGE_KB)
+        # ru_maxrss is in KB on Linux, bytes on macOS.
+        self.assertLess(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // (1024 if sys.platform == "darwin" else 1), fetch.CHALLENGE_KB)
 
     def test_time_is_limited(self):
         with mock.patch.object(fetch, "CHALLENGE_SECONDS", 1):

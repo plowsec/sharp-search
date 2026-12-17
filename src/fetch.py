@@ -7,6 +7,7 @@ Usage: fetch.py <url>
 """
 
 import codecs
+import ctypes
 import ipaddress
 import json
 import os
@@ -14,6 +15,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from urllib.parse import urldefrag, urljoin, urlsplit
 
@@ -291,13 +293,44 @@ def load(session, deadline, method, address, data=None, headers=None):
     return address, kind, charset_of(response, body), body
 
 
+def run_challenge(data):
+    """Run challenge.mjs with data on stdin and return its output. Raises if it fails or exceeds its limits."""
+    if sys.platform != "darwin":
+        # The shell becomes challenge.mjs, so that the timeout kills the right process.
+        command = ["/bin/sh", "-c", f'ulimit -d {CHALLENGE_KB} && exec "$0"', CHALLENGE]
+        return subprocess.run(command, input=data, capture_output=True, timeout=CHALLENGE_SECONDS, check=True).stdout
+    # macOS refuses to lower RLIMIT_DATA (EINVAL), so watch the resident size and kill the process.
+    # It can grow between two checks, so the threshold leaves 1/8 of the limit for that. A page uses about 80 MB.
+    # proc_pidinfo(PROC_PIDTASKINFO) fills struct proc_taskinfo: 96 bytes, resident size in bytes at offset 8.
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+    threshold = CHALLENGE_KB * 7 // 8
+    with subprocess.Popen([CHALLENGE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        over = threading.Event()
+
+        def watch():
+            info = (ctypes.c_uint64 * 12)()
+            while process.poll() is None:
+                if libproc.proc_pidinfo(process.pid, 4, ctypes.c_uint64(0), info, ctypes.sizeof(info)) == ctypes.sizeof(info) and info[1] >> 10 > threshold:
+                    over.set()
+                    process.kill()
+                    return
+                time.sleep(0.005)
+
+        threading.Thread(target=watch, daemon=True).start()
+        try:
+            output, _ = process.communicate(data, timeout=CHALLENGE_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
+        if over.is_set() or process.returncode:
+            raise RuntimeError("challenge.mjs failed or used too much memory")
+        return output
+
+
 def run_scripts(address, html):
     """Return the navigation that the page's scripts trigger, {} if none, or None if the run fails."""
-    # The shell becomes challenge.mjs, so that the timeout kills the right process.
-    command = ["/bin/sh", "-c", f'ulimit -d {CHALLENGE_KB} && exec "$0"', CHALLENGE]
     try:
-        answer = subprocess.run(command, input=json.dumps({"url": address, "html": html}).encode(), capture_output=True, timeout=CHALLENGE_SECONDS, check=True)
-        step = json.loads(answer.stdout)
+        step = json.loads(run_challenge(json.dumps({"url": address, "html": html}).encode()))
     except Exception:
         return None
     return step if isinstance(step, dict) else None

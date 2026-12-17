@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Sets up sharp-search natively on this machine (no Docker):
+# Sets up sharp-search natively on this machine (no Docker), Linux or macOS:
 #   1. SearXNG at a pinned commit + Python venv (search backend)
 #   2. the challenge binary (Deno-compiled bot-check solver) into src/challenge
 #   3. three local adaptations to src/server.py (idempotent patches)
-#   4. registers the MCP server with Pi (pi mcp add)
+#   4. registers the MCP server with Claude Code (claude mcp add -s user) and Pi (pi mcp add), if found
 #   5. smoke test: MCP handshake + live search + live fetch
 #
 # Run from anywhere; paths are resolved relative to this script's repo.
-# Idempotent: safe to re-run. Needs scripts/install.sh done first (uv + deno).
+# Idempotent: safe to re-run. Needs uv + deno: scripts/install.sh (Linux) or
+# scripts/install-macos.sh (macOS, which runs this script).
 #
 # Options:
 #   --force          rebuild the challenge binary even if it exists
-#   --no-mcp         skip pi mcp add
+#   --no-mcp         skip MCP registration
 #   --no-smoke-test  skip the live search/fetch test
 #
 # Overridable environment:
@@ -165,7 +166,18 @@ else:
 open(path, "w").write(src)
 PYEOF
 
-# --- 4. register with Pi ------------------------------------------------------------------
+# --- 4. register with Claude Code and Pi --------------------------------------------------------
+SETTINGS="$REPO_ROOT/searxng/settings.yml"
+registered=()
+if [ "$MCP" -eq 1 ] && command -v claude >/dev/null 2>&1; then
+  log "registering MCP server with Claude Code (user scope)"
+  # add fails if the name exists; remove first so a re-run picks up new paths.
+  claude mcp remove -s user sharp-search >/dev/null 2>&1 || true
+  claude mcp add -s user sharp-search \
+    -e "SEARXNG_SETTINGS_PATH=$SETTINGS" \
+    -- "$VENV/bin/python" "$REPO_ROOT/src/server.py"
+  registered+=(claude)
+fi
 PI_BIN="$(command -v pi || true)"
 if [ -z "$PI_BIN" ] && [ -x "$HOME/.pi/agent/bin/pi" ]; then
   PI_BIN="$HOME/.pi/agent/bin/pi"
@@ -178,17 +190,22 @@ if [ "$MCP" -eq 1 ]; then
       --description "Web search and page fetching as Markdown, passing bot challenges. No API keys." \
       --env "SEARXNG_SETTINGS_PATH=$REPO_ROOT/searxng/settings.yml" \
       -- "$VENV/bin/python" "$REPO_ROOT/src/server.py"
+    registered+=(pi)
   else
     warn "pi CLI not found — skipping MCP registration. Run later:"
-    warn "  pi mcp add sharp-search --exposure direct --env SEARXNG_SETTINGS_PATH=$REPO_ROOT/searxng/settings.yml -- $VENV/bin/python $REPO_ROOT/src/server.py"
+    warn "  pi mcp add sharp-search --exposure direct --env SEARXNG_SETTINGS_PATH=$SETTINGS -- $VENV/bin/python $REPO_ROOT/src/server.py"
   fi
+  command -v claude >/dev/null 2>&1 || warn "claude CLI not found — skipping. Run later:
+  claude mcp add -s user sharp-search -e SEARXNG_SETTINGS_PATH=$SETTINGS -- $VENV/bin/python $REPO_ROOT/src/server.py"
 fi
 
 # --- 5. smoke test -------------------------------------------------------------------------
 if [ "$SMOKE" -eq 1 ]; then
   log "smoke test: MCP handshake + live search + fetch"
-  SEARXNG_SETTINGS_PATH="$REPO_ROOT/searxng/settings.yml" \
-  timeout 150 "$VENV/bin/python" - "$VENV/bin/python" "$REPO_ROOT" <<'PYEOF'
+  # Each reply has its own deadline inside the test; timeout (absent on macOS) is a backstop.
+  smoke=("$VENV/bin/python" - "$VENV/bin/python" "$REPO_ROOT")
+  command -v timeout >/dev/null 2>&1 && smoke=(timeout 150 "${smoke[@]}")
+  SEARXNG_SETTINGS_PATH="$SETTINGS" "${smoke[@]}" <<'PYEOF'
 import json, os, select, subprocess, sys, time
 
 venv_python, repo = sys.argv[1], sys.argv[2]
@@ -252,8 +269,8 @@ cat <<EOF
   searxng:         $SEARXNG_HOME (commit ${SEARXNG_COMMIT:0:9})
   venv:            $VENV
   challenge:       $REPO_ROOT/src/challenge
-  mcp server:      sharp-search ($([ "$MCP" -eq 1 ] && echo registered || echo not registered))
+  mcp server:      sharp-search (registered with: ${registered[*]:-none})
 
-Next: start pi in any project, or run /reload in a running session.
+Next: start a new Claude Code session (or pi, or /reload in a running pi session).
 The first search takes a few extra seconds while SearXNG starts.
 EOF
