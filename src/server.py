@@ -23,7 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fetch
 
-SEARXNG = "/usr/local/searxng"
+# Local (non-Docker) install: SearXNG lives under ~/.local/share/sharp-search/searxng.
+SEARXNG = os.environ.get("SHARP_SEARCH_SEARXNG", os.path.expanduser("~/.local/share/sharp-search/searxng"))
 SEARXNG_PORT = 8888
 HTTP_PORT = 8080
 DEFAULT_LIMIT = 8
@@ -79,7 +80,7 @@ def start_engine():
     global engine
     with engine_lock:
         if engine is None or engine.poll() is not None:
-            env = {**os.environ, "GRANIAN_HOST": "127.0.0.1", "GRANIAN_PORT": str(SEARXNG_PORT), "SEARXNG_SECRET": secrets.token_hex(32)}
+            env = {**os.environ, "GRANIAN_HOST": "127.0.0.1", "GRANIAN_PORT": str(SEARXNG_PORT), "GRANIAN_INTERFACE": "wsgi", "SEARXNG_SECRET": secrets.token_hex(32)}
             engine = subprocess.Popen([f"{SEARXNG}/.venv/bin/granian", "searx.webapp:app"], cwd=SEARXNG, env=env, stdin=subprocess.DEVNULL)
 
 
@@ -307,13 +308,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def stop_engine():
+    with engine_lock:
+        if engine is not None and engine.poll() is None:
+            engine.terminate()
+
+
 def main():
     options = set(sys.argv[1:])
     if not options <= {"--http", "--no-fallbacks"}:
         sys.exit(__doc__.strip())
     fetch.FALLBACKS = "--no-fallbacks" not in options
     # Docker stops containers with SIGTERM, which PID 1 ignores without a handler.
-    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    # Outside Docker the engine must be stopped too, or it would outlive this process.
+    signal.signal(signal.SIGTERM, lambda *_: (stop_engine(), os._exit(0)))
     if "--http" in options:
         start_engine()
         print(f"sharp-search-mcp: listening on http://0.0.0.0:{HTTP_PORT}/mcp", file=sys.stderr, flush=True)
@@ -321,7 +329,10 @@ def main():
     else:
         out = protocol_output()
         start_engine()
-        serve_stdio(out)
+        try:
+            serve_stdio(out)
+        finally:
+            stop_engine()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,4 @@
+# Local build artifacts; scripts/setup.sh (or the Dockerfile) builds these.
+src/challenge
+challenge/node_modules/
+__pycache__/
